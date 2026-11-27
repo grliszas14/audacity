@@ -83,6 +83,15 @@ public:
     virtual void setPlaybackVolume(float newPlaybackVolume) = 0;
     virtual float getPlaybackVolume() const = 0;
 
+    //! How fast playback goes: 1 is as recorded, 2 twice as fast. Can change while playing.
+    //! A stream that records plays back at speed 1, whatever is set here.
+    virtual void setPlaybackSpeed(double speed) = 0;
+    virtual double playbackSpeed() const = 0;
+    //! Whether playback at a speed other than 1 keeps the pitch of the audio
+    virtual void setPlaybackPreservePitch(bool preserve) = 0;
+    //! How many samples after its position was consumed the sound of playback goes to the device
+    virtual unsigned long playbackLatencySamples() const = 0;
+
     virtual bool canStopTransport(AudacityProject& project) const = 0;
 
     virtual void handleDeviceChange() = 0;

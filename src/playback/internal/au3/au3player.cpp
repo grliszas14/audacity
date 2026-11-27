@@ -275,6 +275,10 @@ void Au3Player::seek(const muse::secs_t newPosition, bool applyIfPlaying)
 
     if (applyIfPlaying && m_playbackStatus.val == PlaybackStatus::Running) {
         audioEngine()->seek(pos);
+        if (m_currentTarget && audioEngine()->playbackLatencySamples() > 0) {
+            //! NOTE What plays from the new position is heard as much later as it was before
+            m_consumedSamplesSoFar = m_currentTarget->consumedSamples;
+        }
     }
 
     m_playbackPosition.set(pos);
@@ -597,7 +601,9 @@ void Au3Player::updatePlaybackPosition()
     const auto timeDiff = duration_cast<milliseconds>(steady_clock::now() - m_currentTarget->time).count() / 1000.0;
     const auto extrapolation = static_cast<long long>(m_currentTarget->consumedSamples + timeDiff * sampleRate);
     // Never progress by more samples than really have been output.
-    const auto expectedConsumedNow = std::min(static_cast<long long>(m_currentTarget->consumedSamples), extrapolation);
+    //! NOTE And no further than what is heard of them
+    const auto expectedConsumedNow = std::min(static_cast<long long>(m_currentTarget->consumedSamples), extrapolation)
+                                     - static_cast<long long>(audioEngine()->playbackLatencySamples());
 
     if (static_cast<long long>(m_consumedSamplesSoFar) >= expectedConsumedNow) {
         // User isn't hearing audio yet - wait some more. (`expectedConsumedNow` can be negative.)

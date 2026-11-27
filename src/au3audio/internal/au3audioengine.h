@@ -51,6 +51,11 @@ public:
     void setPlaybackVolume(float newPlaybackVolume) override;
     float getPlaybackVolume() const override;
 
+    void setPlaybackSpeed(double speed) override;
+    double playbackSpeed() const override;
+    void setPlaybackPreservePitch(bool preserve) override;
+    unsigned long playbackLatencySamples() const override;
+
     bool canStopTransport(AudacityProject& project) const override;
 
     void handleDeviceChange() override;
@@ -69,5 +74,8 @@ public:
 private:
     Observer::Subscription m_streamStatusSubscription;
     muse::async::Notification m_streamStopped;
+    double m_playbackSpeed = 1.0;
+    //! A stream that records plays back at speed 1
+    bool m_streamRecords = false;
 };
 }

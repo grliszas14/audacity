@@ -129,6 +129,10 @@ int Au3AudioEngine::startTransport(const TransportSequences& sequences, const do
     if (options.streamStartTime.has_value()) {
         au3Options.pStartTime = *options.streamStartTime;
     }
+    //! NOTE The playback policy takes the speed from the project
+    m_streamRecords = !sequences.captureSequences.empty();
+    ProjectAudioIO::Get(project).SetPlaySpeed(m_streamRecords ? 1.0 : m_playbackSpeed);
+
     auto& audioIO = *AudioIO::Get();
     const int token = audioIO.StartTransport(sequences, startTime, endTime, mixerEndTime, au3Options);
     if (token > 0) {
@@ -221,6 +225,36 @@ void Au3AudioEngine::setPlaybackVolume(const float newPlaybackVolume)
     float playbackVolume;
     AudioIO::Get()->GetMixer(&inputSource, &inputVolume, &playbackVolume);
     AudioIO::Get()->SetMixer(inputSource, inputVolume, newPlaybackVolume);
+}
+
+void Au3AudioEngine::setPlaybackSpeed(const double speed)
+{
+    if (!(speed > 0.0) || speed == m_playbackSpeed) {
+        return;
+    }
+    m_playbackSpeed = speed;
+
+    if (m_streamRecords) {
+        return;
+    }
+    if (const std::shared_ptr<AudacityProject> project = AudioIO::Get()->GetOwningProject()) {
+        ProjectAudioIO::Get(*project).SetPlaySpeed(speed);
+    }
+}
+
+double Au3AudioEngine::playbackSpeed() const
+{
+    return m_playbackSpeed;
+}
+
+void Au3AudioEngine::setPlaybackPreservePitch(const bool preserve)
+{
+    AudioIO::Get()->SetPlaybackPreservePitch(preserve);
+}
+
+unsigned long Au3AudioEngine::playbackLatencySamples() const
+{
+    return static_cast<unsigned long>(AudioIO::Get()->GetPlaybackSpeedLatencyFrames());
 }
 
 float Au3AudioEngine::getPlaybackVolume() const
