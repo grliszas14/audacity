@@ -29,6 +29,10 @@ set( SOURCES
    FormantShifterLogger.cpp
    FormantShifterLogger.h
    FormantShifterLoggerInterface.h
+   PlaybackSpeedStage.cpp
+   PlaybackSpeedStage.h
+   PlaybackStretchers.cpp
+   PlaybackStretchers.h
    StaffPadTimeAndPitch.cpp
    StaffPadTimeAndPitch.h
    TimeAndPitchExperimentalSettings.cpp
@@ -39,6 +43,7 @@ set( SOURCES
 set( LIBRARIES
 PRIVATE
    au3-files
+   au3-math
    au3-preferences
    au3-strings
    au3-utility
