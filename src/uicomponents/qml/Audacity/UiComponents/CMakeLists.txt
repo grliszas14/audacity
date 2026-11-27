@@ -6,6 +6,8 @@ qt_add_qml_module(uicomponents_qml
     SOURCES
         bpmmodel.cpp
         bpmmodel.h
+        playbackspeedmodel.cpp
+        playbackspeedmodel.h
         frequencymodel.cpp
         frequencymodel.h
         timecodemodel.cpp
@@ -33,6 +35,7 @@ qt_add_qml_module(uicomponents_qml
         components/Frequency.qml
         components/GridPlot.qml
         components/MarqueeSelection.qml
+        components/PlaybackSpeed.qml
         components/RadioOptionsGroup.qml
         components/TimeSignature.qml
         components/Timecode.qml
