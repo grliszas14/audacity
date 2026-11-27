@@ -32,6 +32,7 @@ PUBLIC
    au3-math
    au3-mixer
    au3-registries
+   au3-time-and-pitch
    au3-utility
 PRIVATE
    au3-basic-ui

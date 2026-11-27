@@ -118,6 +118,13 @@ public:
     virtual std::chrono::milliseconds
     SleepInterval(PlaybackSchedule& schedule);
 
+    //! The speed at which the mix plays back
+    /*!
+     The slices count the frames that play back. Other than at speed 1, AudioIO mixes this many times
+     as many frames for them, and changes their speed after mixing.
+     */
+    virtual double PlaySpeed(const PlaybackSchedule& schedule) const;
+
     //! Choose length of one fetch of samples from tracks in a call to AudioIO::FillPlayBuffers
     virtual PlaybackSlice GetPlaybackSlice(PlaybackSchedule& schedule, size_t available //!< upper bound for the length of the fetch
                                            );

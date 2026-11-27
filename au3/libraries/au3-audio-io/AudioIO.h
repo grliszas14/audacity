@@ -19,6 +19,7 @@
 #include "RingBuffer.h"
 #include "CaptureRouting.h" // member variable
 #include "au3-utility/LockFreeQueue.h"
+#include "au3-time-and-pitch/PlaybackSpeedStage.h" // member variable
 
 #include <functional>
 #include <memory>
@@ -268,6 +269,9 @@ public:
     //!These buffers are used to mix and process the result of processed source channels.
     //!Number of buffers equals to number of output channels.
     std::vector<std::vector<float> > mMasterBuffers;
+    //! Changes the speed of what was mixed, after the master effects
+    PlaybackSpeedStage mSpeedStage;
+    std::vector<float> mMeterConformBuffer;
     /*! Read by worker threads but unchanging during playback */
     RingBuffers mPlaybackBuffers;
     std::vector<Track> mPlaybackTracks;
@@ -520,6 +524,12 @@ public:
     /** \brief Move the playback / recording position of the current transport run
      * by the specified amount from where it is now */
     void Seek(double seconds);
+
+    //! Whether playing at a speed other than 1 keeps the pitch
+    void SetPlaybackPreservePitch(bool preserve);
+
+    //! How many frames after its time was counted the sound of playback goes to the device
+    size_t GetPlaybackSpeedLatencyFrames() const;
 
     using PostRecordingAction = std::function<void ()>;
 

@@ -1389,13 +1389,16 @@ bool AudioIO::AllocateBuffers(
                     for (auto& buffer : mMasterBuffers) {
                         buffer.reserve(playbackBufferSize);
                     }
+                    //! NOTE A stream that records plays back at speed 1, and what plays must not be late for what is recorded
+                    mSpeedStage.Init(mRate, mNumPlaybackChannels, mCaptureSequences.empty());
 
                     // Number of scratch buffers depends on device playback channels
                     if (mNumPlaybackChannels > 0) {
                         mScratchBuffers.resize(mNumPlaybackChannels * 2 + 1);
                         mScratchPointers.clear();
                         for (auto& buffer : mScratchBuffers) {
-                            buffer.Allocate(playbackBufferSize, floatSample);
+                            //! NOTE Playing faster, more frames are mixed than fit the ring buffer
+                            buffer.Allocate(playbackBufferSize * (static_cast<size_t>(PlaybackSpeedStage::MaxSpeed) + 1), floatSample);
                             mScratchPointers.push_back(
                                 reinterpret_cast<float*>(buffer.ptr()));
                         }
@@ -1469,8 +1472,11 @@ bool AudioIO::AllocateBuffers(
                                                      ));
                 }
 
+                //! NOTE The time queue is taken from as much later as playback is heard: it holds more than
+                //! the ring buffers do. A second more, as the time is taken from another thread.
+                const size_t heardLater = PlaybackSpeedStage::MaxLatencyFrames(mRate) + static_cast<size_t>(mRate);
                 const auto timeQueueSize = 1
-                                           + (playbackBufferSize + TimeQueueGrainSize - 1)
+                                           + (playbackBufferSize + heardLater + TimeQueueGrainSize - 1)
                                            / TimeQueueGrainSize;
                 mPlaybackSchedule.mTimeQueue.Init(timeQueueSize);
             }
@@ -1800,6 +1806,16 @@ void AudioIO::StopTransport()
     mPlaybackSchedule.ResetMode();
 }
 
+void AudioIO::SetPlaybackPreservePitch(bool preserve)
+{
+    mSpeedStage.SetPreservePitch(preserve);
+}
+
+size_t AudioIO::GetPlaybackSpeedLatencyFrames() const
+{
+    return mSpeedStage.LatencyFrames();
+}
+
 void AudioIO::Seek(double seconds)
 {
     mSeek = seconds;
@@ -2083,6 +2099,13 @@ bool AudioIO::ProcessPlaybackSlices(
     // user interface.
     bool done = false;
     bool progress = false;
+    //! NOTE One speed for all the slices of a pass: the loop below is left when the speed changes
+    const double speed = PlaybackSpeedStage::ClampedSpeed(policy.PlaySpeed(mPlaybackSchedule));
+    const bool speedBypassed = mSpeedStage.Bypassed();
+    //! NOTE What the stage could not give to the ring buffers in the pass before goes first
+    available -= std::min(available, mSpeedStage.Available());
+    //! How many frames to play back the slices of this pass counted
+    size_t framesCounted = 0;
 
     // remember initial processing buffer offsets
     // they may be different depending on latencies
@@ -2096,6 +2119,14 @@ bool AudioIO::ProcessPlaybackSlices(
             =policy.GetPlaybackSlice(mPlaybackSchedule, available);
         const auto&[frames, toProduce] = slice;
         progress = progress || toProduce > 0;
+
+        //! NOTE The slice counts the frames that play back. At a speed other than 1, that takes more or
+        //! fewer mixed frames: the speed is changed after the master effects, see the end of this function.
+        //! A slice that ends in silence is mixed to its end all the same: the mixers give silence there,
+        //! and that pushes out what the stretcher still holds.
+        const size_t mixFrames = mSpeedStage.InputFramesFor(frames, speed);
+        const size_t mixToProduce = speedBypassed ? toProduce : (toProduce > 0 ? mixFrames : 0);
+        framesCounted += frames;
 
         // Update the time queue.  This must be done before writing to the
         // ring buffers of samples, for proper synchronization with the
@@ -2113,13 +2144,6 @@ bool AudioIO::ProcessPlaybackSlices(
             // resampling, format conversion, and possibly time track
             // warping
             if (frames > 0) {
-                size_t produced = 0;
-
-                if (toProduce) {
-                    produced = mixer->Process(toProduce);
-                }
-
-                //wxASSERT(produced <= toProduce);
                 // Copy (non-interleaved) mixer outputs to one or more ring buffers
                 const auto nChannels = mPlaybackSequences[iSequence]->NChannels();
 
@@ -2131,17 +2155,25 @@ bool AudioIO::ProcessPlaybackSlices(
                     //But for some latency values (> aprox. 100ms) pre-allocated
                     //buffer could be not large enough.
                     //Preserve what was written to the buffer during previous pass, don't discard
-                    buffer.resize(buffer.size() + frames, 0);
+                    //What the mixer doesn't produce stays silent
+                    buffer.resize(buffer.size() + mixFrames, 0);
+                }
 
-                    const auto warpedSamples = mixer->GetBuffer(j);
-                    std::copy_n(
-                        reinterpret_cast<const float*>(warpedSamples),
-                        produced,
-                        buffer.data() + appendPos);
-                    std::fill_n(
-                        buffer.data() + appendPos + produced,
-                        frames - produced,
-                        .0f);
+                //! NOTE Playing faster, more frames are mixed for a slice than the mixer gives at once
+                size_t produced = 0;
+                while (produced < mixToProduce) {
+                    const size_t toProcess = std::min(mixToProduce - produced, mixer->BufferSize());
+                    const size_t processed = mixer->Process(toProcess);
+                    for (size_t j = 0; j < nChannels; ++j) {
+                        std::copy_n(
+                            reinterpret_cast<const float*>(mixer->GetBuffer(j)),
+                            processed,
+                            mProcessingBuffers[iBuffer + j].data() + appendPos + produced);
+                    }
+                    produced += processed;
+                    if (processed < toProcess) {
+                        break;
+                    }
                 }
 
                 iBuffer += nChannels;
@@ -2158,7 +2190,7 @@ bool AudioIO::ProcessPlaybackSlices(
 
         done = policy.RepositionPlayback(mPlaybackSchedule, mPlaybackMixers,
                                          frames, available);
-    } while (available && !done);
+    } while (available && !done && PlaybackSpeedStage::ClampedSpeed(policy.PlaySpeed(mPlaybackSchedule)) == speed);
 
     //stop here if there are no sample sources to process...
     if (mPlaybackSequences.empty()) {
@@ -2231,9 +2263,63 @@ bool AudioIO::ProcessPlaybackSlices(
         [](auto& first, auto& second) { return first.size() < second.size(); }
         )->size();
 
+    //! NOTE The track buffers feed the track meters, and are taken from as the master buffers are. Other than
+    //! bypassed, they get as many frames as were counted to play back, with the peaks of what was mixed kept.
+    const auto putTrackSamples = [&](RingBuffer& ringBuffer, const float* samples, size_t count) {
+        if (speedBypassed) {
+            ringBuffer.Put(reinterpret_cast<constSamplePtr>(samples), floatSample, count, 0);
+            return;
+        }
+        PlaybackSpeedStage::ConformForMeter(samples, count, mMeterConformBuffer, framesCounted);
+        ringBuffer.Put(reinterpret_cast<constSamplePtr>(mMeterConformBuffer.data()), floatSample, framesCounted, 0);
+    };
+
+    //! NOTE What doesn't fit the ring buffers now waits in the stage for the next pass
+    const auto putSpeedStageOutput = [&] {
+        const size_t framesToPut = std::min(mSpeedStage.Available(), GetCommonlyFreePlayback());
+        for (unsigned i = 0; i < mNumPlaybackChannels; ++i) {
+            mPlaybackBuffers[i]->Put(reinterpret_cast<constSamplePtr>(mSpeedStage.Data(i)), floatSample, framesToPut, 0);
+        }
+        mSpeedStage.Pop(framesToPut);
+    };
+
+    const auto pushToSpeedStage = [&](const float* const* pointers, size_t count) {
+        mSpeedStage.Push(pointers, count, speed);
+        putSpeedStageOutput();
+
+        //! NOTE When the speed goes down, the stretcher makes more frames than were counted. They are counted
+        //! here, as frames during which the time of playback stands still.
+        const size_t uncounted = mSpeedStage.TakeUncounted(GetCommonlyFreePlayback());
+        if (uncounted == 0) {
+            return;
+        }
+        mPlaybackSchedule.mTimeQueue.Producer(mPlaybackSchedule, PlaybackSlice { uncounted, uncounted, 0 });
+        for (auto& track : mPlaybackTracks) {
+            if (!track.mSequence) {
+                continue;
+            }
+            for (unsigned n = 0; n < mNumPlaybackChannels; ++n) {
+                track.mBuffers[n]->Put(nullptr, floatSample, 0, uncounted);
+            }
+        }
+        putSpeedStageOutput();
+    };
+
     //introduced latency may be too high...
     //but we don't discard what already was written
     if (samplesAvailable == 0) {
+        if (!speedBypassed) {
+            //! NOTE Frames were counted all the same, and the stage can have some to give
+            for (auto& track : mPlaybackTracks) {
+                if (!track.mSequence) {
+                    continue;
+                }
+                for (unsigned n = 0; n < mNumPlaybackChannels; ++n) {
+                    putTrackSamples(*track.mBuffers[n], nullptr, 0);
+                }
+            }
+            pushToSpeedStage(nullptr, 0);
+        }
         return progress;
     }
 
@@ -2269,10 +2355,7 @@ bool AudioIO::ProcessPlaybackSlices(
                     }
 
                     //Copy per track data to ring buffers
-                    buffers[n]->Put(
-                        reinterpret_cast<constSamplePtr>(mProcessingBuffers[bufferIndex + n].data()),
-                        floatSample,
-                        samplesAvailable, 0);
+                    putTrackSamples(*buffers[n], mProcessingBuffers[bufferIndex + n].data(), samplesAvailable);
                 }
             } else if (numChannels == 1) {
                 float maxVolume = 0.0f;
@@ -2296,10 +2379,7 @@ bool AudioIO::ProcessPlaybackSlices(
 
                 for (unsigned n = 0; n < mNumPlaybackChannels; ++n) {
                     //Copy per track data to ring buffers
-                    buffers[n]->Put(
-                        reinterpret_cast<constSamplePtr>(mProcessingBuffers[bufferIndex].data()),
-                        floatSample,
-                        samplesAvailable, 0);
+                    putTrackSamples(*buffers[n], mProcessingBuffers[bufferIndex].data(), samplesAvailable);
                 }
             }
             bufferIndex += seq->NChannels();
@@ -2334,6 +2414,19 @@ bool AudioIO::ProcessPlaybackSlices(
     }
 
     if (samplesAvailable == 0) {
+        if (!speedBypassed) {
+            pushToSpeedStage(nullptr, 0);
+        }
+        return progress;
+    }
+
+    const auto masterPointers = stackAllocate(const float*, mNumPlaybackChannels);
+    for (unsigned i = 0; i < mNumPlaybackChannels; ++i) {
+        masterPointers[i] = mMasterBuffers[i].data() + masterBufferOffset;
+    }
+
+    if (!speedBypassed) {
+        pushToSpeedStage(masterPointers, samplesAvailable);
         return progress;
     }
 
@@ -3186,7 +3279,10 @@ void AudioIoCallback::SendVuOutputMeterData(const float* outputMeterFloats, unsi
     }
 
     PushMasterOutputMeterValues(outputMeter, outputMeterFloats, mNumPlaybackChannels, framesPerBuffer, dacTime);
-    PushTrackMeterValues(outputMeter, framesPerBuffer, dacTime);
+    //! NOTE The track buffers hold what was mixed, and that is heard as much later as the speed stage takes
+    const std::chrono::duration<double> speedLatency { mSpeedStage.LatencyFrames() / mRate };
+    PushTrackMeterValues(outputMeter, framesPerBuffer,
+                         dacTime + std::chrono::duration_cast<TimePoint::duration>(speedLatency));
 }
 
 void AudioIoCallback::PushInputMeterValues(const IMeterSenderPtr& sender, const float* values, unsigned long frames,
@@ -3532,6 +3628,7 @@ int AudioIoCallback::CallbackDoSeek()
     for (auto& mixer : mPlaybackMixers) {
         mixer->Reposition(time, true);
     }
+    mSpeedStage.RequestReset();
     for (auto& buffer : mPlaybackBuffers) {
         const auto toDiscard = buffer->AvailForGet();
         const auto discarded = buffer->Discard(toDiscard);

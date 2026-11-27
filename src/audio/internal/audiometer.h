@@ -18,6 +18,7 @@
 #include <map>
 #include <unordered_map>
 #include <queue>
+#include <vector>
 
 namespace au::audio {
 class AudioMeter : public IAudioMeter, public muse::async::Asyncable
@@ -80,7 +81,13 @@ private:
     std::atomic<int> m_hangoverCount = 0;
     int m_maxFramesPerPush = 0;
     LockFreeQueue<QueueItem> m_lockFreeQueue{ 1024 };
-    std::queue<QueueItem> m_mainThreadQueue;
+    struct ShownLater {
+        bool operator()(const QueueItem& a, const QueueItem& b) const { return a.dacTime > b.dacTime; }
+    };
+
+    //! NOTE Not all are pushed in the order they are to be shown: what a track plays can be heard later than
+    //! what is pushed along with it
+    std::priority_queue<QueueItem, std::vector<QueueItem>, ShownLater> m_mainThreadQueue;
     std::map<TrackId, TrackData> m_trackData;
     const std::unique_ptr<ITimer> m_playingTimer;
     const std::unique_ptr<ITimer> m_stoppingTimer;

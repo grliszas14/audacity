@@ -7,18 +7,18 @@
 
 #include "au3-audio-io/ProjectAudioIO.h"
 #include "au3-math/SampleCount.h"
+#include "au3-time-and-pitch/PlaybackSpeedStage.h"
 #include "au3-time-frequency-selection/ViewInfo.h"
 
 namespace au::au3audio {
 DefaultPlaybackPolicy::DefaultPlaybackPolicy(AudacityProject& project,
                                              double trackEndTime, double loopEndTime, std::optional<double> pStartTime,
-                                             bool loopEnabled, bool variableSpeed)
+                                             bool loopEnabled)
     : mProject{project}
     , mTrackEndTime{trackEndTime}
     , mLoopEndTime{loopEndTime}
     , mpStartTime{pStartTime}
     , mLoopEnabled{loopEnabled}
-    , mVariableSpeed{variableSpeed}
 {}
 
 void DefaultPlaybackPolicy::Initialize(
@@ -33,20 +33,7 @@ void DefaultPlaybackPolicy::Initialize(
     auto callback = [this](auto&){ WriteMessage(); };
     mRegionSubscription
         =ViewInfo::Get(mProject).playRegion.Subscribe(callback);
-    if (mVariableSpeed) {
-        mSpeedSubscription = ProjectAudioIO::Get(mProject).Subscribe(callback);
-    }
-}
-
-Mixer::WarpOptions DefaultPlaybackPolicy::MixerWarpOptions(
-    PlaybackSchedule& schedule)
-{
-    if (mVariableSpeed) {
-        // Enable variable rate mixing
-        return Mixer::WarpOptions(0.01, 32.0, GetPlaySpeed());
-    } else {
-        return PlaybackPolicy::MixerWarpOptions(schedule);
-    }
+    mSpeedSubscription = ProjectAudioIO::Get(mProject).Subscribe(callback);
 }
 
 PlaybackPolicy::BufferTimes
@@ -146,7 +133,7 @@ std::pair<double, double> DefaultPlaybackPolicy::AdvancedTrackTime(
     PlaybackSchedule& schedule, double trackTime, size_t nSamples)
 {
     bool revert = RevertToOldDefault(schedule);
-    if (!mVariableSpeed && revert) {
+    if (mLastPlaySpeed == 1.0 && revert) {
         return PlaybackPolicy::AdvancedTrackTime(schedule, trackTime, nSamples);
     }
 
@@ -183,11 +170,8 @@ bool DefaultPlaybackPolicy::RepositionPlayback(
     // This executes in the SequenceBufferExchange thread
     auto data = mMessageChannel.Read();
 
-    bool speedChange = false;
-    if (mVariableSpeed) {
-        speedChange = (mLastPlaySpeed != data.mPlaySpeed);
-        mLastPlaySpeed = data.mPlaySpeed;
-    }
+    const bool speedChange = (mLastPlaySpeed != data.mPlaySpeed);
+    mLastPlaySpeed = data.mPlaySpeed;
 
     bool empty = (data.mT0 >= data.mT1);
     bool kicked = false;
@@ -241,8 +225,9 @@ bool DefaultPlaybackPolicy::RepositionPlayback(
         const auto realTimeRemaining = std::max(0.0, schedule.RealTimeRemaining());
         mRemaining = realTimeRemaining * mRate / mLastPlaySpeed;
     } else if (speedChange) {
-        // Don't return early
-        kicked = true;
+        //! NOTE Don't return early. The mixers stay where they are: they run at speed 1 whatever the speed
+        //! of playback is, and moving them to the last time played back would repeat what the stretcher
+        //! has taken in but not given out yet.
     } else {
         // ... else the region did not change, or looping is now off, in
         // which case we have nothing special to do
@@ -258,7 +243,7 @@ bool DefaultPlaybackPolicy::RepositionPlayback(
         // Looping jumps left
         for (auto& pMixer : playbackMixers) {
             pMixer->SetTimesAndSpeed(
-                schedule.mT0, schedule.mT1, mLastPlaySpeed, true);
+                schedule.mT0, schedule.mT1, 1.0, true);
         }
         schedule.RealTimeRestart();
     } else if (kicked) {
@@ -266,7 +251,7 @@ bool DefaultPlaybackPolicy::RepositionPlayback(
         const auto time = schedule.mTimeQueue.GetLastTime();
         for (auto& pMixer : playbackMixers) {
             // So that the mixer will fetch the next samples from the right place:
-            pMixer->SetTimesAndSpeed(time, schedule.mT1, mLastPlaySpeed);
+            pMixer->SetTimesAndSpeed(time, schedule.mT1, 1.0);
             pMixer->Reposition(time, true);
         }
     }
@@ -286,10 +271,14 @@ void DefaultPlaybackPolicy::WriteMessage()
                           });
 }
 
+double DefaultPlaybackPolicy::PlaySpeed(const PlaybackSchedule&) const
+{
+    return mLastPlaySpeed;
+}
+
 double DefaultPlaybackPolicy::GetPlaySpeed()
 {
-    return mVariableSpeed
-           ? ProjectAudioIO::Get(mProject).GetPlaySpeed()
-           : 1.0;
+    //! NOTE A speed that was never set is 0, and plays as 1
+    return PlaybackSpeedStage::ClampedSpeed(ProjectAudioIO::Get(mProject).GetPlaySpeed());
 }
 }

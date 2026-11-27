@@ -77,8 +77,8 @@ AudioMeter::AudioMeter(std::unique_ptr<ITimer> playingTimer, std::unique_ptr<ITi
         }
 
         const auto now = std::chrono::steady_clock::now();
-        while (!m_mainThreadQueue.empty() && now >= m_mainThreadQueue.front().dacTime) {
-            const QueueItem& item = m_mainThreadQueue.front();
+        while (!m_mainThreadQueue.empty() && now >= m_mainThreadQueue.top().dacTime) {
+            const QueueItem& item = m_mainThreadQueue.top();
             auto& levels = m_trackData[item.trackId].channelLevels[item.channel];
             maybeBumpUp(levels.peak, item.sample.peak, m_hangoverCount.load());
             maybeBumpUp(levels.rms, item.sample.rms, m_hangoverCount.load());

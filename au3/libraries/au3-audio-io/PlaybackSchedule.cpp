@@ -86,6 +86,11 @@ std::chrono::milliseconds PlaybackPolicy::SleepInterval(PlaybackSchedule&)
     return 10ms;
 }
 
+double PlaybackPolicy::PlaySpeed(const PlaybackSchedule&) const
+{
+    return 1.0;
+}
+
 PlaybackSlice
 PlaybackPolicy::GetPlaybackSlice(PlaybackSchedule& schedule, size_t available)
 {

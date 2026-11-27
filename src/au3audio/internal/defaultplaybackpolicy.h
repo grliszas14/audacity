@@ -15,12 +15,10 @@ class DefaultPlaybackPolicy final : public PlaybackPolicy, public NonInterfering
 {
 public:
     DefaultPlaybackPolicy(AudacityProject& project, double trackEndTime, double loopEndTime, std::optional<double> pStartTime,
-                          bool loopEnabled, bool variableSpeed);
+                          bool loopEnabled);
     ~DefaultPlaybackPolicy() override = default;
 
     void Initialize(PlaybackSchedule& schedule, double rate) override;
-
-    Mixer::WarpOptions MixerWarpOptions(PlaybackSchedule& schedule) override;
 
     BufferTimes SuggestedBufferTimes(PlaybackSchedule& schedule) override;
 
@@ -38,6 +36,9 @@ public:
         PlaybackSchedule& schedule, const Mixers& playbackMixers, size_t frames, size_t available) override;
 
     bool Looping(const PlaybackSchedule&) const override;
+
+    //! NOTE The mixers always run at speed 1: AudioIO changes the speed of what they mixed
+    double PlaySpeed(const PlaybackSchedule&) const override;
 
 private:
     bool RevertToOldDefault(const PlaybackSchedule& schedule) const;
@@ -65,6 +66,5 @@ private:
     std::optional<double> mpStartTime;
     size_t mRemaining{ 0 };
     bool mLoopEnabled{ true };
-    bool mVariableSpeed{ false };
 };
 }
